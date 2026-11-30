@@ -1,6 +1,7 @@
 # TGJob Portfolio Sprint Progress
 
-Branch: `sprint/portfolio-readiness` (PR #1, not merged, no GitHub release, no LICENSE selected).
+Release **1.1.0** prepared on branch `sprint/portfolio-readiness` (PR #1; merge and GitHub Release
+need owner approval; no `LICENSE` committed).
 Started: 2026-11-30
 
 ## Status

@@ -1,16 +1,15 @@
 # TGJob — Secure MCP Data Connector for AI Agents
 
+[![CI](https://github.com/iprubakhin-blip/tg-job-reader/actions/workflows/ci.yml/badge.svg)](https://github.com/iprubakhin-blip/tg-job-reader/actions/workflows/ci.yml)
+
 Read-only public Telegram channel index with a **split-trust MCP gateway**. Agents search a
 local SQLite/FTS5 cache; only the isolated reader process ever holds Telethon, `api_hash`, or
 `telegram.session`. No message sending, no private chats, no generic Telegram RPC.
 
-**Status:** development branch `sprint/portfolio-readiness` — not a published GitHub release.
-Verified locally (Windows, Python 3.14.3, Docker 29.2): **138 tests passed**; coverage
-**75% complete project** and **83% core modules** (core excludes only the interactive CLI and the
-interactive Telegram login, which need a live account); `pip-audit` clean on frozen runtime and dev
-graphs; Alembic `0001→0003` upgrade/check/downgrade/upgrade OK; Gitleaks full history clean; Trivy
-reports no fixable HIGH/CRITICAL in the three images; the real demo containers pass the MCP
-end-to-end script (`scripts/e2e_demo_mcp.py`). CI re-runs all of this on every push.
+**Version 1.1.0** (portfolio release). CI on every push: **138 tests**, **75%** complete-project /
+**83%** core coverage, `pip-audit`, full-history Gitleaks, three Docker image builds, Trivy
+(fixable HIGH/CRITICAL fail), and real Docker Compose + MCP protocol smoke
+(`scripts/e2e_demo_mcp.py`). Changelog: [CHANGELOG.md](CHANGELOG.md).
 
 ## Why it exists
 
@@ -116,6 +115,14 @@ Unselective `Angular NestJS` query; almost every synthetic row matches. Selectiv
   than `MAX_MESSAGES_PER_CHANNEL_PER_SYNC` re-reads from the newest message each time).
 - Coverage is one contiguous interval per channel. A completed window that is disjoint from it never
   extends it (a newer disjoint window replaces it), so unread gaps are never claimed.
+- **Username reuse (channel identity):** if Telegram reassigns a public `@username` to a different
+  channel, sync detects the new `telegram_id`, resets coverage and backfill cursors, and updates
+  registry metadata, but **cached messages and FTS rows from the previous channel stay in the DB**
+  under the same registry row until an operator removes them. Search can therefore return stale text
+  that never came from the channel currently behind that username. **Proposed follow-up (v1.1.1
+  scope):** on `telegram_id` change, quarantine or delete existing messages for that row, rebuild
+  FTS, bump a `channel_identity_epoch` exposed in sync/registry APIs, and add
+  `tgjob registry reconcile <channel> --purge-stale` for manual audit.
 - Telethon session is a **full account credential** even though this app is read-only.
 - Demo image has no Telethon; production Compose still requires real API credentials.
 - Coverage: the interactive Telegram login (`telegram/auth.py`) and CLI wrappers are untested by

@@ -1,6 +1,6 @@
 [project]
 name = "telegram-job-reader"
-version = "1.0.0"
+version = "1.1.0"
 description = "Read-only public Telegram channel index and MCP gateway"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"
