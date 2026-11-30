@@ -65,6 +65,7 @@ class Channel(TimestampMixin, Base):
     notes: Mapped[str] = mapped_column(Text, default="")
     last_resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     last_synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    history_checkpoint_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     last_message_id: Mapped[int | None] = mapped_column(Integer)
     sync_error: Mapped[str | None] = mapped_column(Text)
     sync_error_at: Mapped[datetime | None] = mapped_column(UTCDateTime())

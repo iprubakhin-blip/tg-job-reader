@@ -6,8 +6,12 @@ data
 backups
 logs
 *.session
+*.session-journal
 *.db
 *.sqlite
+*.sqlite3
+*-wal
+*-shm
 .venv
 __pycache__
 .pytest_cache

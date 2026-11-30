@@ -19,7 +19,7 @@ jobs:
       - run: uv run ruff check src tests migrations
       - run: uv run ruff format --check src tests migrations
       - run: uv run mypy src
-      - run: uv run pytest --cov --cov-report=term-missing
+      - run: uv run pytest --cov --cov-report=term-missing --cov-fail-under=80
       - name: Verify Alembic from empty database
         env:
           APP_ENV: test
@@ -29,5 +29,29 @@ jobs:
           uv run alembic check
           uv run alembic downgrade base
           uv run alembic upgrade head
-      - run: uv run pip-audit
+      - name: Runtime dependency audit
+        run: |
+          mkdir -p .tmp
+          uv export --frozen --no-dev --extra reader --no-emit-project --no-hashes -o .tmp/runtime-reqs.txt
+          uv run pip-audit -r .tmp/runtime-reqs.txt
+      - name: Development dependency audit
+        run: |
+          uv export --frozen --extra dev --no-emit-project --no-hashes -o .tmp/dev-reqs.txt
+          uv run pip-audit -r .tmp/dev-reqs.txt
+      - name: Secret scan of tracked files
+        run: |
+          if git grep -I -nE 'BEGIN (RSA |OPENSSH )?PRIVATE KEY|ghp_[A-Za-z0-9]{20,}|xox[baprs]-' -- ':!uv.lock'; then
+            echo "Potential secret material in tracked files" >&2
+            exit 1
+          fi
+
+  images:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build images
+        run: |
+          docker build -f Dockerfile.mcp -t tgjob-mcp:ci .
+          docker build -f Dockerfile.reader -t tgjob-reader:ci .
+          docker build -f Dockerfile.demo -t tgjob-demo:ci .
 

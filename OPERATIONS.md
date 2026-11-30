@@ -3,7 +3,8 @@
 ## Start and stop
 
 Host: migrate, start `tgjob-reader`, then `tgjob-mcp`. Docker: `docker compose up -d --build`.
-Check `docker compose ps` and both health endpoints. Stop with `docker compose down`; Compose
+Check `docker compose ps`. Reader `/health` is process liveness; `/ready` (Bearer) requires SQLite.
+Gateway `/health` is public liveness; `/ready` probes the reader. Stop with `docker compose down`; Compose
 allows two minutes for the reader to finish its current channel, disconnect, and checkpoint WAL.
 
 ## Telegram re-login / revocation

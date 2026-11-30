@@ -42,7 +42,7 @@ def create_mcp(
 
     @mcp.tool(description="Returns basic reader, database and manual-sync health without secrets.")
     async def telegram_health() -> dict[str, Any]:
-        return await client.get("/health")
+        return await client.get("/ready")
 
     @mcp.tool(description="Returns channel-registry, message-cache and latest-sync statistics.")
     async def telegram_registry_stats() -> dict[str, Any]:
@@ -258,6 +258,28 @@ def create_app(settings: GatewaySettings | None = None, client: ReaderClient | N
             {"status": "ok", "service": "telegram-job-reader-mcp", "version": __version__}
         )
 
+    async def ready(_: Request) -> JSONResponse:
+        try:
+            reader = await reader_client.get("/ready")
+        except Exception:
+            return JSONResponse(
+                {
+                    "status": "degraded",
+                    "service": "telegram-job-reader-mcp",
+                    "reader": "unreachable",
+                    "version": __version__,
+                },
+                status_code=503,
+            )
+        return JSONResponse(
+            {
+                "status": "ok",
+                "service": "telegram-job-reader-mcp",
+                "reader": reader,
+                "version": __version__,
+            }
+        )
+
     async def version(_: Request) -> JSONResponse:
         return JSONResponse({"service": "telegram-job-reader-mcp", "version": __version__})
 
@@ -270,6 +292,7 @@ def create_app(settings: GatewaySettings | None = None, client: ReaderClient | N
     starlette = Starlette(
         routes=[
             Route("/health", health),
+            Route("/ready", ready),
             Route("/version", version),
             Mount("/", app=mcp.streamable_http_app()),
         ],

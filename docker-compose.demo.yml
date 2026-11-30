@@ -1,0 +1,61 @@
+services:
+  tg-reader:
+    build:
+      context: .
+      dockerfile: Dockerfile.demo
+    restart: unless-stopped
+    environment:
+      APP_ENV: demo
+      DATABASE_URL: sqlite+aiosqlite:////app/data/telegram_jobs.db
+      READER_INTERNAL_TOKEN: ${READER_INTERNAL_TOKEN:-demo-reader-token-not-for-production}
+      CURSOR_SIGNING_SECRET: ${CURSOR_SIGNING_SECRET:-demo-cursor-secret-not-for-production}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      READER_HOST: 0.0.0.0
+      MAX_CHANNELS_PER_SYNC: 200
+      MAX_MESSAGES_PER_CHANNEL_PER_SYNC: 2000
+      MAX_SYNC_DAYS: 30
+      SYNC_OVERLAP_HOURS: 6
+      MCP_MAX_SEARCH_RESULTS: 200
+      MCP_MAX_BATCH_SEARCHES: 20
+      MAX_MESSAGE_RESPONSE_CHARS: 12000
+      SYNC_QUEUE_MAX_SIZE: 5
+    volumes:
+      - demo_data:/app/data
+    expose:
+      - "8001"
+    networks:
+      - backend
+    stop_grace_period: 30s
+
+  mcp-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.mcp
+    restart: unless-stopped
+    depends_on:
+      tg-reader:
+        condition: service_healthy
+    environment:
+      APP_ENV: demo
+      READER_BASE_URL: http://tg-reader:8001
+      READER_INTERNAL_TOKEN: ${READER_INTERNAL_TOKEN:-demo-reader-token-not-for-production}
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-demo-mcp-token-not-for-production}
+      HTTP_CLIENT_TIMEOUT_SECONDS: 30
+      MCP_MAX_SEARCH_RESULTS: 200
+      MCP_MAX_BATCH_SEARCHES: 20
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      MCP_HOST: 0.0.0.0
+      MCP_TRUSTED_HOSTS: localhost,127.0.0.1,mcp-gateway
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks:
+      - frontend
+      - backend
+
+volumes:
+  demo_data:
+
+networks:
+  frontend:
+  backend:
+    internal: true

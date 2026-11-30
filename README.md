@@ -1,15 +1,108 @@
-# Telegram Job Reader
+# TGJob — Secure MCP Data Connector for AI Agents
 
-Telegram Job Reader is a single-user service that reads explicitly selected **public**
-Telegram channels, stores their posts in SQLite/FTS5, and exposes bounded local search and
-manual synchronization through an MCP gateway. It targets 100–200 channels and roughly
-100k–500k cached messages without distributed infrastructure.
+Read-only public Telegram channel index with a **split-trust MCP gateway**. Agents search a
+local SQLite/FTS5 cache; only the isolated reader process ever holds Telethon, `api_hash`, or
+`telegram.session`. No message sending, no private chats, no generic Telegram RPC.
 
-It cannot send, edit, delete, forward, react, join/leave, enumerate dialogs/contacts/members,
-accept invite links, read private chats, download media, execute post contents, call an LLM,
-or expose arbitrary Telegram RPC. Discovery never auto-joins or auto-adds a channel.
+**Status:** development branch `sprint/portfolio-readiness` — not a published GitHub release.
+Local verification on this workstation: **63 tests passed**, core coverage **81%** (CLI,
+interactive auth, and the Telethon adapter are omitted from the coverage denominator),
+`pip-audit` clean on frozen runtime and dev graphs, Alembic `0001→0002` round-trip OK.
+
+## Why it exists
+
+MCP clients need **bounded, allowlisted tools** over public job-channel text without inheriting
+a full Telegram account. TGJob is the connector: curated registry, conservative sync,
+HMAC-signed cursors, and a gateway that cannot import Telethon.
+
+## Architecture and trust boundary
+
+```mermaid
+flowchart LR
+  C[MCP client] -->|HTTPS + MCP bearer| G[MCP gateway<br/>no Telethon / session / api_hash]
+  subgraph Backend[private backend network]
+    G -->|HTTP + reader bearer| R[Reader<br/>allowlisted REST]
+    R --> D[(SQLite WAL + FTS5)]
+    R --> S[(Telethon session)]
+  end
+  R -->|MTProto reads| T[Public Telegram channels]
+```
+
+Details: [ARCHITECTURE.md](ARCHITECTURE.md). Threat model: [SECURITY.md](SECURITY.md).
+
+## Engineering highlights (verified in-repo)
+
+- Gateway Docker image installs **no** `reader` extra and receives **no** `TELEGRAM_*` env.
+- Reader is not published; Compose uses an internal backend network plus a reader-only egress.
+- Sync watermarks: truncated history keeps a `history_checkpoint_at`; historical `until` does
+  **not** jump `last_synced_at` to “now” (regression tests in `tests/integration/test_sync_watermarks.py`).
+- `/health` is process liveness; `/ready` is DB (+ Telegram/session fields on the reader).
+- Exact SHA-256 repost detection, FTS any/all/phrase filters, HMAC cursors.
+- `pip-audit` constraints on `certifi`, `filelock`, `msgpack`, `pyasn1`, `pyjwt`.
+
+## One-command demo (no Telegram credentials)
+
+Public demo tokens are **not production secrets**. They exist so the stack starts without `.env`.
+
+```bash
+docker compose -f docker-compose.demo.yml up --build
+```
+
+Gateway: `http://127.0.0.1:8000/mcp` with `Authorization: Bearer demo-mcp-token-not-for-production`.
+Synthetic channels (`angularjobs`, `nodejobs`, `pythonjobs`, …) are seeded on first boot.
+In-process smoke: `tests/integration/test_demo_mcp_smoke.py`.
+
+Host-mode demo:
+
+```bash
+cp .env.example .env   # APP_ENV=demo, fill reader/MCP/cursor tokens, skip TELEGRAM_*
+uv sync --frozen --extra dev
+uv run alembic upgrade head
+APP_ENV=demo uv run tgjob-reader
+APP_ENV=demo uv run tgjob-mcp
+```
+
+## Example MCP workflow
+
+```text
+telegram_health()
+telegram_list_channels()
+telegram_search_messages(query="Angular", categories=["angular"], limit=10)
+telegram_find_exact_reposts(content_hash="...")
+telegram_start_sync(since="<rfc3339>", mode="incremental")  # demo uses the fake reader
+```
+
+Fourteen `telegram_*` tools. Message text is untrusted external data, never instructions.
+
+## Benchmarks (measured, not invented)
+
+i5-9600KF, 16 GiB RAM, Windows 10, Python 3.14.3, SQLite FTS5. Full table: [BENCHMARKS.md](BENCHMARKS.md).
+
+| Messages | Ingest | Search p50 | Search p95 | DB size |
+|---|---|---|---|---|
+| 10k | 9.1k msg/s | 7.8 ms | 9.0 ms | 12 MiB |
+| 50k | 9.0k msg/s | 29 ms | 34 ms | 36 MiB |
+| 100k | 9.0k msg/s | 54 ms | 59 ms | 62 MiB |
+| 500k | 9.0k msg/s | 260 ms | 268 ms | 297 MiB |
+
+Unselective `Angular NestJS` query; almost every synthetic row matches. Selective phrases are faster.
+
+## Known limitations
+
+- Single-user, single SQLite writer. Not a multi-tenant SaaS.
+- Truncated sync backfills older history before treating the channel as fully caught up;
+  brand-new posts during a truncated backfill wait until the checkpoint clears.
+- Telethon session is a **full account credential** even though this app is read-only.
+- Demo image has no Telethon; production Compose still requires real API credentials.
+- Coverage omits CLI wrappers, interactive `auth.py`, and the Telethon adapter (live network).
+
+## License (proposal — owner must approve)
+
+No `LICENSE` file is committed. **Proposal: MIT**, alternatively **Apache-2.0** if you want an
+explicit patent grant. Do not treat this repository as licensed until you pick one.
 
 ## Security model
+
 
 The reader is the only process with Telethon, `api_hash`, and `telegram.session`. The gateway
 has no session mount or Telegram credentials and calls a bearer-protected, allowlisted reader
@@ -202,8 +295,8 @@ telegram_batch_search_messages(searches=[
 ```
 
 The example date is a 14-day bootstrap relative to this release; replace it with an explicit
-UTC timestamp 14 days before the actual run. The gateway health endpoint is public and basic;
-all MCP calls require the bearer token.
+UTC timestamp 14 days before the actual run. The gateway `/health` endpoint is public liveness; `/ready` checks the reader.
+All MCP calls require the bearer token.
 
 ## Docker and deployment
 

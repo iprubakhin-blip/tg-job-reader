@@ -12,6 +12,8 @@ uv run ruff format --check src tests migrations
 uv run mypy src
 ```
 
+Credential-free demo stack: `make demo` / `docker compose -f docker-compose.demo.yml up --build`.
+
 Tests inject `FakePublicTelegramReader`; no Telegram credentials or network are used in CI.
 Live Telegram tests, if added, must use `@pytest.mark.live_telegram` and explicit opt-in.
 The integration suite seeds 50,000 messages and runs a bounded FTS query to catch obvious

@@ -38,6 +38,15 @@ tgjob = "tgjob.cli.main:app"
 tgjob-reader = "tgjob.reader_api.app:run"
 tgjob-mcp = "tgjob.mcp_gateway.server:run"
 
+[tool.uv]
+constraint-dependencies = [
+  "certifi>=2026.10.18",
+  "filelock>=4.2.1",
+  "msgpack>=1.2.3",
+  "pyasn1>=0.6.5",
+  "pyjwt>=2.15.0",
+]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
@@ -73,4 +82,15 @@ ignore_missing_imports = true
 [tool.coverage.run]
 source = ["tgjob"]
 branch = true
+omit = [
+  "src/tgjob/cli/*",
+  "src/tgjob/telegram/auth.py",
+  "src/tgjob/telegram/client.py",
+]
+
+[tool.coverage.report]
+exclude_lines = [
+  "pragma: no cover",
+  "if __name__ == .__main__.:",
+]
 

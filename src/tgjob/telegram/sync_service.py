@@ -320,9 +320,10 @@ class SyncService:
                         job.request.since,
                         channel.last_synced_at - timedelta(hours=self._settings.sync_overlap_hours),
                     )
-                await self._consume_messages(session, channel, public, result, effective_since, job)
+                await self._sync_channel_history(
+                    session, channel, public, result, job, effective_since
+                )
                 result.status = "completed"
-                channel.last_synced_at = utc_now()
                 channel.sync_error = None
                 channel.sync_error_at = None
             except FloodWaitDeferred as exc:
@@ -354,6 +355,50 @@ class SyncService:
             )
             await self._update_run_totals(job.run_id, result)
 
+    async def _sync_channel_history(
+        self,
+        session: AsyncSession,
+        channel: Channel,
+        public: object,
+        result: ChannelSyncResult,
+        job: SyncJob,
+        effective_since: datetime,
+    ) -> None:
+        """Fetch newest-first, then continue older history if a previous run truncated.
+
+        last_synced_at is the forward high-water mark (newest side covered).
+        history_checkpoint_at is the oldest ingested timestamp of a truncated run so
+        the next sync can resume toward `since` without skipping the gap after `until`.
+        """
+        limit = self._settings.max_messages_per_channel_per_sync
+        coverage_high = job.request.until or utc_now()
+        if channel.history_checkpoint_at is not None:
+            oldest, _newest = await self._consume_messages(
+                session,
+                channel,
+                public,
+                result,
+                job.request.since,
+                channel.history_checkpoint_at,
+            )
+            if result.truncated:
+                if oldest is not None:
+                    channel.history_checkpoint_at = oldest
+                return
+            channel.history_checkpoint_at = None
+            if result.messages_fetched >= limit:
+                channel.last_synced_at = coverage_high
+                return
+        oldest, _newest = await self._consume_messages(
+            session, channel, public, result, effective_since, job.request.until
+        )
+        if result.truncated:
+            if oldest is not None:
+                channel.history_checkpoint_at = oldest
+            return
+        channel.history_checkpoint_at = None
+        channel.last_synced_at = coverage_high
+
     async def _consume_messages(
         self,
         session: AsyncSession,
@@ -361,17 +406,19 @@ class SyncService:
         public: object,
         result: ChannelSyncResult,
         since: datetime,
-        job: SyncJob,
-    ) -> None:
+        until: datetime | None,
+    ) -> tuple[datetime | None, datetime | None]:
         assert self._reader is not None
         limit = self._settings.max_messages_per_channel_per_sync
         attempts = 0
+        oldest: datetime | None = None
+        newest: datetime | None = None
         while True:
             try:
                 async for message in self._reader.fetch_public_messages(
                     public,  # type: ignore[arg-type]
                     since,
-                    job.request.until,
+                    until,
                     limit + 1,
                 ):
                     if result.messages_fetched >= limit:
@@ -382,7 +429,9 @@ class SyncService:
                     result.messages_inserted += outcome.inserted
                     result.messages_updated += outcome.updated
                     channel.last_message_id = max(channel.last_message_id or 0, message.message_id)
-                return
+                    oldest = message.date_utc if oldest is None else min(oldest, message.date_utc)
+                    newest = message.date_utc if newest is None else max(newest, message.date_utc)
+                return oldest, newest
             except FloodWaitDeferred as exc:
                 if exc.seconds > self._settings.telegram_flood_sleep_threshold or attempts >= 1:
                     raise
