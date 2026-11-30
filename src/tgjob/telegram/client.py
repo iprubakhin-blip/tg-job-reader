@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import structlog
@@ -104,17 +104,40 @@ class TelethonPublicReader:
         since: datetime,
         until: datetime | None,
         limit: int,
+        before_message_id: int | None = None,
     ) -> AsyncIterator[PublicMessage]:
         client = self._require_client()
+        # Telethon's `offset_date` and `offset_id` are both EXCLUSIVE. `until` is inclusive
+        # everywhere else (search, fake reader), and Telegram dates have 1-second
+        # resolution, so offset one second later and filter inclusively below. When
+        # resuming by id the cursor alone positions the page; `until` is still enforced.
+        offset_date = (
+            until + timedelta(seconds=1)
+            if until is not None and before_message_id is None
+            else None
+        )
+        yielded = 0
         async with self._requests:
             try:
                 entity = await client.get_entity(channel.username)
-                async for raw in client.iter_messages(entity, limit=limit, offset_date=until):
+                # `limit=None` + our own count: rows dropped by the filters below must not
+                # shrink the page, or the caller's "limit+1 proves more history" check lies.
+                async for raw in client.iter_messages(
+                    entity,
+                    limit=None,
+                    offset_date=offset_date,
+                    offset_id=before_message_id or 0,
+                ):
                     message = _public_message(raw)
+                    if before_message_id is not None and message.message_id >= before_message_id:
+                        continue
                     if message.date_utc < since:
                         break
                     if until is None or message.date_utc <= until:
                         yield message
+                        yielded += 1
+                        if yielded >= limit:
+                            break
             except FloodWaitError as exc:
                 raise FloodWaitDeferred(int(exc.seconds)) from exc
             except (RPCError, TimeoutError, ConnectionError, OSError, ValueError) as exc:

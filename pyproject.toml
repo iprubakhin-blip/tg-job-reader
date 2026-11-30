@@ -82,11 +82,9 @@ ignore_missing_imports = true
 [tool.coverage.run]
 source = ["tgjob"]
 branch = true
-omit = [
-  "src/tgjob/cli/*",
-  "src/tgjob/telegram/auth.py",
-  "src/tgjob/telegram/client.py",
-]
+# No omit list: the default report is the COMPLETE project. The "core" figure is derived
+# in CI/docs with `coverage report --omit='*/tgjob/cli/*,*/tgjob/telegram/auth.py'`
+# (interactive CLI + interactive Telegram login need a live account).
 
 [tool.coverage.report]
 exclude_lines = [

@@ -30,7 +30,6 @@ from tgjob.registry.service import RegistryService
 from tgjob.search.models import SearchQuery
 from tgjob.search.service import SearchService
 from tgjob.settings import ReaderSettings, get_reader_settings
-from tgjob.telegram.client import TelethonPublicReader
 from tgjob.telegram.discovery import DiscoveryService
 from tgjob.telegram.normalizer import normalize_message
 from tgjob.telegram.readonly_client import PublicTelegramReader
@@ -66,6 +65,9 @@ def create_app(
 
         telegram_reader = build_demo_reader()
     else:
+        # Imported lazily: the demo image deliberately ships without the Telethon `reader` extra.
+        from tgjob.telegram.client import TelethonPublicReader
+
         telegram_reader = TelethonPublicReader(config)
     registry = RegistryService(sessions)
     search = SearchService(sessions, config.cursor_secret())

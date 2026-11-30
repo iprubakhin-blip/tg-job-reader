@@ -259,25 +259,17 @@ def create_app(settings: GatewaySettings | None = None, client: ReaderClient | N
         )
 
     async def ready(_: Request) -> JSONResponse:
+        # Unauthenticated probe: binary status only. Reader diagnostics (session state, sync
+        # worker, database) stay behind authentication in the `telegram_health` tool.
         try:
-            reader = await reader_client.get("/ready")
+            await reader_client.get("/ready")
         except Exception:
-            return JSONResponse(
-                {
-                    "status": "degraded",
-                    "service": "telegram-job-reader-mcp",
-                    "reader": "unreachable",
-                    "version": __version__,
-                },
-                status_code=503,
-            )
+            status, code = "degraded", 503
+        else:
+            status, code = "ok", 200
         return JSONResponse(
-            {
-                "status": "ok",
-                "service": "telegram-job-reader-mcp",
-                "reader": reader,
-                "version": __version__,
-            }
+            {"status": status, "service": "telegram-job-reader-mcp", "version": __version__},
+            status_code=code,
         )
 
     async def version(_: Request) -> JSONResponse:

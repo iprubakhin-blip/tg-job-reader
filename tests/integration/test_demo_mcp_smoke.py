@@ -107,6 +107,20 @@ async def test_demo_mode_seeds_synthetic_data_and_mcp_tools(
 
 
 def test_demo_settings_do_not_require_telegram_secrets() -> None:
-    settings = ReaderSettings(app_env="demo", _env_file=None)
+    settings = ReaderSettings(
+        app_env="demo",
+        reader_internal_token=SecretStr("demo-internal"),
+        cursor_signing_secret=SecretStr("demo-cursor"),
+        _env_file=None,
+    )
     assert settings.telegram_api_id is None
     assert settings.telegram_api_hash is None
+
+
+def test_demo_settings_fail_closed_without_service_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("READER_INTERNAL_TOKEN", "CURSOR_SIGNING_SECRET"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ValueError, match="Missing demo secrets"):
+        ReaderSettings(app_env="demo", _env_file=None)

@@ -306,6 +306,15 @@ class SyncService:
             await session.flush()
             try:
                 public = await self._reader.resolve_public_channel(channel.username)
+                if channel.telegram_id is not None and channel.telegram_id != public.telegram_id:
+                    # The username now points at a different channel: its message ids are a
+                    # different id space, so no old coverage or cursor may be reused.
+                    channel.last_synced_at = None
+                    channel.coverage_start_at = None
+                    channel.backfill_since_at = None
+                    channel.backfill_until_at = None
+                    channel.backfill_cursor_message_id = None
+                    channel.last_message_id = None
                 channel.telegram_id = public.telegram_id
                 channel.title = public.title
                 channel.broadcast = public.broadcast
@@ -314,15 +323,7 @@ class SyncService:
                 channel.scam = public.scam
                 channel.fake = public.fake
                 channel.last_resolved_at = utc_now()
-                effective_since = job.request.since
-                if job.request.mode == "incremental" and channel.last_synced_at:
-                    effective_since = max(
-                        job.request.since,
-                        channel.last_synced_at - timedelta(hours=self._settings.sync_overlap_hours),
-                    )
-                await self._sync_channel_history(
-                    session, channel, public, result, job, effective_since
-                )
+                await self._sync_channel_history(session, channel, public, result, job.request)
                 result.status = "completed"
                 channel.sync_error = None
                 channel.sync_error_at = None
@@ -361,43 +362,115 @@ class SyncService:
         channel: Channel,
         public: object,
         result: ChannelSyncResult,
-        job: SyncJob,
-        effective_since: datetime,
+        request: SyncRequest,
     ) -> None:
-        """Fetch newest-first, then continue older history if a previous run truncated.
+        """Process one channel under two independent, persisted mechanisms.
 
-        last_synced_at is the forward high-water mark (newest side covered).
-        history_checkpoint_at is the oldest ingested timestamp of a truncated run so
-        the next sync can resume toward `since` without skipping the gap after `until`.
+        * Coverage ``[coverage_start_at, last_synced_at]`` is advanced ONLY after an
+          interval was fully read; it never bridges an unprocessed gap.
+        * A truncated newest-first read leaves a resumable cursor (``backfill_*``) keyed
+          by message id, which is totally ordered; timestamps are not (albums tie).
+
+        A run either resumes a relevant pending cursor or starts one new bounded window,
+        so every run makes progress and the rule "never claim unread history" holds.
         """
-        limit = self._settings.max_messages_per_channel_per_sync
-        coverage_high = job.request.until or utc_now()
-        if channel.history_checkpoint_at is not None:
-            oldest, _newest = await self._consume_messages(
-                session,
-                channel,
-                public,
-                result,
-                job.request.since,
-                channel.history_checkpoint_at,
-            )
+        overlap = timedelta(hours=self._settings.sync_overlap_hours)
+        # Snapshot of "now" before reading: coverage may never extend past what the read
+        # could have seen, so a future `until` is clamped (and reads unbounded on the top
+        # side). Posts arriving during the read are caught by the overlap window.
+        now = utc_now()
+        read_until = request.until if request.until is not None and request.until <= now else None
+        cut = read_until or now
+        window_since = request.since
+        low = channel.coverage_start_at or channel.last_synced_at
+        if (
+            request.mode == "incremental"
+            and channel.last_synced_at is not None
+            and low is not None
+            and low <= request.since  # incremental only trusts coverage that reaches `since`
+        ):
+            window_since = max(window_since, channel.last_synced_at - overlap)
+
+        if self._backfill_is_relevant(channel, window_since, cut):
+            await self._resume_backfill(session, channel, public, result)
             if result.truncated:
-                if oldest is not None:
-                    channel.history_checkpoint_at = oldest
                 return
-            channel.history_checkpoint_at = None
-            if result.messages_fetched >= limit:
-                channel.last_synced_at = coverage_high
-                return
-        oldest, _newest = await self._consume_messages(
-            session, channel, public, result, effective_since, job.request.until
+            tolerance = timedelta(0) if read_until else overlap
+            if not self._request_satisfied(channel, request, cut, tolerance):
+                # The cursor finished, but the request itself is not covered yet (new
+                # posts or an older start). Report it and let the next run read it.
+                result.truncated = True
+            return
+        if window_since >= cut:
+            return
+        oldest_id = await self._consume_messages(
+            session, channel, public, result, window_since, read_until, None
         )
         if result.truncated:
-            if oldest is not None:
-                channel.history_checkpoint_at = oldest
+            if oldest_id is not None:  # always true: truncation implies at least one ingested row
+                channel.backfill_since_at = window_since
+                channel.backfill_until_at = cut
+                channel.backfill_cursor_message_id = oldest_id
             return
-        channel.history_checkpoint_at = None
-        channel.last_synced_at = coverage_high
+        self._merge_coverage(channel, window_since, cut)
+
+    @staticmethod
+    def _backfill_is_relevant(channel: Channel, since: datetime, until: datetime) -> bool:
+        if (
+            channel.backfill_cursor_message_id is None
+            or channel.backfill_since_at is None
+            or channel.backfill_until_at is None
+        ):
+            return False
+        return channel.backfill_until_at >= since and channel.backfill_since_at <= until
+
+    async def _resume_backfill(
+        self,
+        session: AsyncSession,
+        channel: Channel,
+        public: object,
+        result: ChannelSyncResult,
+    ) -> None:
+        assert channel.backfill_since_at is not None
+        assert channel.backfill_until_at is not None
+        assert channel.backfill_cursor_message_id is not None
+        since, until = channel.backfill_since_at, channel.backfill_until_at
+        oldest_id = await self._consume_messages(
+            session, channel, public, result, since, until, channel.backfill_cursor_message_id
+        )
+        if result.truncated:
+            if oldest_id is not None:
+                channel.backfill_cursor_message_id = oldest_id
+            return
+        self._merge_coverage(channel, since, until)
+        channel.backfill_since_at = None
+        channel.backfill_until_at = None
+        channel.backfill_cursor_message_id = None
+
+    @staticmethod
+    def _merge_coverage(channel: Channel, since: datetime, until: datetime) -> None:
+        """Record a fully read ``[since, until]`` without ever bridging an unread gap."""
+        high = channel.last_synced_at
+        if high is None:
+            channel.coverage_start_at, channel.last_synced_at = since, until
+            return
+        low = channel.coverage_start_at or high
+        if since <= high and until >= low:  # overlaps or touches: union is contiguous
+            channel.coverage_start_at = min(low, since)
+            channel.last_synced_at = max(high, until)
+        elif until > high:  # disjoint and newer: keep only the newer proven interval
+            channel.coverage_start_at, channel.last_synced_at = since, until
+        # disjoint and older: unrelated history, existing coverage is left untouched
+
+    @staticmethod
+    def _request_satisfied(
+        channel: Channel, request: SyncRequest, cut: datetime, tolerance: timedelta
+    ) -> bool:
+        high = channel.last_synced_at
+        if high is None:
+            return False
+        low = channel.coverage_start_at or high
+        return high >= cut - tolerance and low <= request.since
 
     async def _consume_messages(
         self,
@@ -407,36 +480,49 @@ class SyncService:
         result: ChannelSyncResult,
         since: datetime,
         until: datetime | None,
-    ) -> tuple[datetime | None, datetime | None]:
+        before_message_id: int | None,
+    ) -> int | None:
+        """Ingest up to the remaining per-channel budget; return the lowest id ingested."""
         assert self._reader is not None
-        limit = self._settings.max_messages_per_channel_per_sync
+        budget = self._settings.max_messages_per_channel_per_sync - result.messages_fetched
+        if budget <= 0:
+            result.truncated = True
+            return None
+        taken = 0
         attempts = 0
-        oldest: datetime | None = None
-        newest: datetime | None = None
+        oldest_id: int | None = None
+        cursor = before_message_id
         while True:
             try:
                 async for message in self._reader.fetch_public_messages(
                     public,  # type: ignore[arg-type]
                     since,
                     until,
-                    limit + 1,
+                    budget - taken + 1,  # one extra row proves there is more history
+                    before_message_id=cursor,
                 ):
-                    if result.messages_fetched >= limit:
+                    if taken >= budget:
                         result.truncated = True
                         break
                     outcome = await upsert_message(session, channel, message)
+                    taken += 1
                     result.messages_fetched += 1
                     result.messages_inserted += outcome.inserted
                     result.messages_updated += outcome.updated
                     channel.last_message_id = max(channel.last_message_id or 0, message.message_id)
-                    oldest = message.date_utc if oldest is None else min(oldest, message.date_utc)
-                    newest = message.date_utc if newest is None else max(newest, message.date_utc)
-                return oldest, newest
+                    oldest_id = (
+                        message.message_id
+                        if oldest_id is None
+                        else min(oldest_id, message.message_id)
+                    )
+                return oldest_id
             except FloodWaitDeferred as exc:
                 if exc.seconds > self._settings.telegram_flood_sleep_threshold or attempts >= 1:
                     raise
                 attempts += 1
                 await self._sleeper(exc.seconds)
+                if oldest_id is not None:
+                    cursor = oldest_id  # resume below what is already stored; never re-read
 
     async def _update_run_totals(self, run_id: str, result: ChannelSyncResult) -> None:
         async with self._sessions() as session:

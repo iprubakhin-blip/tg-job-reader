@@ -15,7 +15,7 @@ class MCPBearerAuth:
             await self.app(scope, receive, send)
             return
         expected = self.settings.mcp_auth_token
-        if expected is None and self.settings.app_env != "production":
+        if expected is None and self.settings.app_env in {"development", "test"}:
             await self.app(scope, receive, send)
             return
         scheme, _, value = Headers(scope=scope).get("authorization", "").partition(" ")

@@ -5,9 +5,12 @@ local SQLite/FTS5 cache; only the isolated reader process ever holds Telethon, `
 `telegram.session`. No message sending, no private chats, no generic Telegram RPC.
 
 **Status:** development branch `sprint/portfolio-readiness` — not a published GitHub release.
-Local verification on this workstation: **63 tests passed**, core coverage **81%** (CLI,
-interactive auth, and the Telethon adapter are omitted from the coverage denominator),
-`pip-audit` clean on frozen runtime and dev graphs, Alembic `0001→0002` round-trip OK.
+Verified locally (Windows, Python 3.14.3, Docker 29.2): **138 tests passed**; coverage
+**75% complete project** and **83% core modules** (core excludes only the interactive CLI and the
+interactive Telegram login, which need a live account); `pip-audit` clean on frozen runtime and dev
+graphs; Alembic `0001→0003` upgrade/check/downgrade/upgrade OK; Gitleaks full history clean; Trivy
+reports no fixable HIGH/CRITICAL in the three images; the real demo containers pass the MCP
+end-to-end script (`scripts/e2e_demo_mcp.py`). CI re-runs all of this on every push.
 
 ## Why it exists
 
@@ -34,15 +37,21 @@ Details: [ARCHITECTURE.md](ARCHITECTURE.md). Threat model: [SECURITY.md](SECURIT
 
 - Gateway Docker image installs **no** `reader` extra and receives **no** `TELEGRAM_*` env.
 - Reader is not published; Compose uses an internal backend network plus a reader-only egress.
-- Sync watermarks: truncated history keeps a `history_checkpoint_at`; historical `until` does
-  **not** jump `last_synced_at` to “now” (regression tests in `tests/integration/test_sync_watermarks.py`).
-- `/health` is process liveness; `/ready` is DB (+ Telegram/session fields on the reader).
+- Sync coverage: a watermark (`coverage_start_at..last_synced_at`) only advances over an interval
+  that was fully read; truncated reads leave a resumable **message-id cursor** (timestamps tie
+  inside albums). Regression tests: `tests/integration/test_sync_watermarks.py`,
+  `tests/integration/test_telethon_pagination.py` (mocked Telethon `offset_id`/`offset_date`).
+- The gateway's public `/health`, `/ready` and `/version` return only `{status, service, version}`;
+  detailed diagnostics (`telegram_health`, reader `/ready`) require the bearer token.
+- Demo containers contain no Telethon and no `TELEGRAM_*`; CI proves it and then drives the stack
+  with a real MCP client.
 - Exact SHA-256 repost detection, FTS any/all/phrase filters, HMAC cursors.
 - `pip-audit` constraints on `certifi`, `filelock`, `msgpack`, `pyasn1`, `pyjwt`.
 
 ## One-command demo (no Telegram credentials)
 
 Public demo tokens are **not production secrets**. They exist so the stack starts without `.env`.
+Demo mode still fails closed: the reader and gateway refuse to start without tokens.
 
 ```bash
 docker compose -f docker-compose.demo.yml up --build
@@ -50,6 +59,17 @@ docker compose -f docker-compose.demo.yml up --build
 
 Gateway: `http://127.0.0.1:8000/mcp` with `Authorization: Bearer demo-mcp-token-not-for-production`.
 Synthetic channels (`angularjobs`, `nodejobs`, `pythonjobs`, …) are seeded on first boot.
+
+Compose also reads a local `.env`; if you have one, its `READER_INTERNAL_TOKEN`,
+`CURSOR_SIGNING_SECRET` and `MCP_AUTH_TOKEN` win over the demo defaults. Export the three demo values
+in your shell (shell variables win over `.env`) or use a clean checkout.
+
+Verify a running stack through the real MCP protocol (initialize, tools/list, tools/call, auth):
+
+```bash
+MCP_AUTH_TOKEN=demo-mcp-token-not-for-production uv run python scripts/e2e_demo_mcp.py
+```
+
 In-process smoke: `tests/integration/test_demo_mcp_smoke.py`.
 
 Host-mode demo:
@@ -90,11 +110,19 @@ Unselective `Angular NestJS` query; almost every synthetic row matches. Selectiv
 ## Known limitations
 
 - Single-user, single SQLite writer. Not a multi-tenant SaaS.
-- Truncated sync backfills older history before treating the channel as fully caught up;
-  brand-new posts during a truncated backfill wait until the checkpoint clears.
+- A run either resumes a pending history cursor or reads one new bounded window. After a cursor
+  finishes, a request whose newest edge is older than the overlap window is reported `partial` and
+  completed by the next run; use `mode=incremental` after the first bootstrap (a `full` window larger
+  than `MAX_MESSAGES_PER_CHANNEL_PER_SYNC` re-reads from the newest message each time).
+- Coverage is one contiguous interval per channel. A completed window that is disjoint from it never
+  extends it (a newer disjoint window replaces it), so unread gaps are never claimed.
 - Telethon session is a **full account credential** even though this app is read-only.
 - Demo image has no Telethon; production Compose still requires real API credentials.
-- Coverage omits CLI wrappers, interactive `auth.py`, and the Telethon adapter (live network).
+- Coverage: the interactive Telegram login (`telegram/auth.py`) and CLI wrappers are untested by
+  design; they are excluded from the 83% "core" figure but included in the 75% complete-project figure.
+- Trivy runs on every push and fails on fixable HIGH/CRITICAL findings. Debian base packages with no
+  upstream fix yet (53 HIGH/CRITICAL at the time of the last local scan, all `affected`/`fix_deferred`)
+  are listed informationally in CI, not suppressed.
 
 ## License (proposal — owner must approve)
 
@@ -295,7 +323,7 @@ telegram_batch_search_messages(searches=[
 ```
 
 The example date is a 14-day bootstrap relative to this release; replace it with an explicit
-UTC timestamp 14 days before the actual run. The gateway `/health` endpoint is public liveness; `/ready` checks the reader.
+UTC timestamp 14 days before the actual run. The gateway `/health`, `/ready` and `/version` endpoints are public and return only status, service and version; `/ready` is 503 when the reader is unreachable. Detailed diagnostics are the authenticated `telegram_health` tool.
 All MCP calls require the bearer token.
 
 ## Docker and deployment
