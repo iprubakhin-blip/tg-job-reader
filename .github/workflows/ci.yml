@@ -10,7 +10,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.11.28"
@@ -56,7 +56,7 @@ jobs:
   secret-scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Gitleaks over the full git history
@@ -79,7 +79,7 @@ jobs:
     env:
       TRIVY_IMAGE: ghcr.io/aquasecurity/trivy:0.76.2
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build images
         run: |
           docker build -f Dockerfile.mcp -t tgjob-mcp:ci .
@@ -114,7 +114,7 @@ jobs:
       CURSOR_SIGNING_SECRET: demo-cursor-secret-not-for-production
       MCP_AUTH_TOKEN: demo-mcp-token-not-for-production
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.11.28"
