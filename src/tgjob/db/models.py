@@ -64,7 +64,14 @@ class Channel(TimestampMixin, Base):
     trust_label: Mapped[str] = mapped_column(String(32), default="unknown")
     notes: Mapped[str] = mapped_column(Text, default="")
     last_resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    # Fully processed forward coverage interval [coverage_start_at, last_synced_at].
     last_synced_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    coverage_start_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    # Resumable newest-first history cursor: window [backfill_since_at, backfill_until_at]
+    # is processed for message ids >= backfill_cursor_message_id; older ids remain pending.
+    backfill_since_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    backfill_until_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    backfill_cursor_message_id: Mapped[int | None] = mapped_column(Integer)
     last_message_id: Mapped[int | None] = mapped_column(Integer)
     sync_error: Mapped[str | None] = mapped_column(Text)
     sync_error_at: Mapped[datetime | None] = mapped_column(UTCDateTime())

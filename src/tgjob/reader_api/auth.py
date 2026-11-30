@@ -14,7 +14,7 @@ class ReaderAuthMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         expected = self._settings.reader_internal_token
-        if expected is None and self._settings.app_env != "production":
+        if expected is None and self._settings.app_env in {"development", "test"}:
             return await call_next(request)
         scheme, _, value = request.headers.get("authorization", "").partition(" ")
         if scheme.casefold() != "bearer" or not constant_time_token_match(expected, value):

@@ -11,11 +11,11 @@ class MCPBearerAuth:
         self.settings = settings
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope.get("path") in {"/health", "/version"}:
+        if scope["type"] != "http" or scope.get("path") in {"/health", "/ready", "/version"}:
             await self.app(scope, receive, send)
             return
         expected = self.settings.mcp_auth_token
-        if expected is None and self.settings.app_env != "production":
+        if expected is None and self.settings.app_env in {"development", "test"}:
             await self.app(scope, receive, send)
             return
         scheme, _, value = Headers(scope=scope).get("authorization", "").partition(" ")

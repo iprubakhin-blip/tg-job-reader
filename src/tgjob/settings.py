@@ -9,7 +9,7 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 class CommonSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    app_env: Literal["development", "test", "production"] = "development"
+    app_env: Literal["development", "test", "production", "demo"] = "development"
     log_level: str = "INFO"
 
 
@@ -26,7 +26,8 @@ class ReaderSettings(CommonSettings):
     max_channels_per_sync: int = Field(default=200, ge=1, le=200)
     max_messages_per_channel_per_sync: int = Field(default=2000, ge=1, le=10000)
     max_sync_days: int = Field(default=30, ge=1, le=90)
-    sync_overlap_hours: int = Field(default=6, ge=0, le=48)
+    # >= 1: the overlap is what absorbs clock skew and posts that land during a read.
+    sync_overlap_hours: int = Field(default=6, ge=1, le=48)
     message_retention_days: int = Field(default=120, ge=1)
     mcp_max_search_results: int = Field(default=200, ge=1, le=200)
     mcp_max_batch_searches: int = Field(default=20, ge=1, le=20)
@@ -60,6 +61,18 @@ class ReaderSettings(CommonSettings):
             ]
             if missing:
                 raise ValueError(f"Missing production secrets: {', '.join(missing)}")
+        if self.app_env == "demo":
+            # Synthetic data, but the HTTP surface is still authenticated (fail closed).
+            missing = [
+                name
+                for name, value in (
+                    ("READER_INTERNAL_TOKEN", self.reader_internal_token),
+                    ("CURSOR_SIGNING_SECRET", self.cursor_signing_secret),
+                )
+                if value is None or not value.get_secret_value()
+            ]
+            if missing:
+                raise ValueError(f"Missing demo secrets: {', '.join(missing)}")
         return self
 
     def cursor_secret(self) -> bytes:
@@ -111,6 +124,17 @@ class GatewaySettings(CommonSettings):
             ]
             if missing:
                 raise ValueError(f"Missing production secrets: {', '.join(missing)}")
+        if self.app_env == "demo":
+            missing = [
+                name
+                for name, value in (
+                    ("READER_INTERNAL_TOKEN", self.reader_internal_token),
+                    ("MCP_AUTH_TOKEN", self.mcp_auth_token),
+                )
+                if value is None or not value.get_secret_value()
+            ]
+            if missing:
+                raise ValueError(f"Missing demo secrets: {', '.join(missing)}")
         return self
 
 

@@ -30,7 +30,6 @@ from tgjob.registry.service import RegistryService
 from tgjob.search.models import SearchQuery
 from tgjob.search.service import SearchService
 from tgjob.settings import ReaderSettings, get_reader_settings
-from tgjob.telegram.client import TelethonPublicReader
 from tgjob.telegram.discovery import DiscoveryService
 from tgjob.telegram.normalizer import normalize_message
 from tgjob.telegram.readonly_client import PublicTelegramReader
@@ -59,7 +58,17 @@ def create_app(
     config = settings or get_reader_settings()
     engine = create_engine(config.database_url)
     sessions = session_factory(engine)
-    telegram_reader = reader or TelethonPublicReader(config)
+    if reader is not None:
+        telegram_reader = reader
+    elif config.app_env == "demo":
+        from tgjob.demo.dataset import build_demo_reader
+
+        telegram_reader = build_demo_reader()
+    else:
+        # Imported lazily: the demo image deliberately ships without the Telethon `reader` extra.
+        from tgjob.telegram.client import TelethonPublicReader
+
+        telegram_reader = TelethonPublicReader(config)
     registry = RegistryService(sessions)
     search = SearchService(sessions, config.cursor_secret())
     sync = SyncService(telegram_reader, sessions, config)
@@ -72,6 +81,10 @@ def create_app(
         await sync.recover_interrupted()
         _harden_runtime_files(config)
         sync.start_worker()
+        if config.app_env == "demo":
+            from tgjob.demo.seed import seed_demo_if_needed
+
+            await seed_demo_if_needed(sessions, sync)
         yield
         await sync.shutdown()
         await _disconnect_reader(telegram_reader)
@@ -140,13 +153,21 @@ def create_app(
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "service": "telegram-job-reader",
+            "version": __version__,
+        }
+
+    @app.get("/ready")
+    async def ready() -> JSONResponse:
         database = "ok"
         try:
             async with sessions() as session:
                 await session.execute(select(1))
         except Exception:
             database = "error"
-        return {
+        payload = {
             "status": "ok" if database == "ok" else "degraded",
             "database": database,
             "telegram_session_present": config.telegram_session_path.is_file(),
@@ -154,8 +175,10 @@ def create_app(
             "telegram_connected": telegram_reader.connected,
             "sync_worker": sync.state,
             "active_sync_run_id": sync.active_run_id,
+            "demo_mode": config.app_env == "demo",
             "version": __version__,
         }
+        return JSONResponse(payload, status_code=200 if database == "ok" else 503)
 
     @app.get("/version")
     async def version() -> dict[str, str]:

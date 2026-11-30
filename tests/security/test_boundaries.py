@@ -135,6 +135,28 @@ def test_gateway_dependency_graph_does_not_load_telethon() -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_demo_compose_has_no_telegram_credentials() -> None:
+    compose = yaml.safe_load(Path("docker-compose.demo.yml").read_text(encoding="utf-8"))
+    reader = compose["services"]["tg-reader"]
+    gateway = compose["services"]["mcp-gateway"]
+    assert "ports" not in reader
+    assert all(not key.startswith("TELEGRAM_") for key in reader["environment"])
+    assert all(not key.startswith("TELEGRAM_") for key in gateway["environment"])
+    assert gateway.get("volumes") is None
+    dockerfile = Path("Dockerfile.demo").read_text(encoding="utf-8")
+    assert "--extra reader" not in dockerfile
+    assert "TELEGRAM_" not in dockerfile
+
+
+def test_dockerignore_excludes_sessions_and_secrets() -> None:
+    ignore = Path(".dockerignore").read_text(encoding="utf-8")
+    for pattern in (".env", "*.session", "*.session-journal", "*.db", "data"):
+        assert pattern in ignore
+    gitignore = Path(".gitignore").read_text(encoding="utf-8")
+    for pattern in (".env", "*.session", "*.db", ".venv/"):
+        assert pattern in gitignore
+
+
 def test_gateway_image_does_not_install_reader_extra() -> None:
     dockerfile = Path("Dockerfile.mcp").read_text(encoding="utf-8")
     assert "--extra reader" not in dockerfile

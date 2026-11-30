@@ -7,6 +7,8 @@ COPY src ./src
 RUN uv sync --frozen --no-dev --extra reader --no-editable
 
 FROM python:3.12-slim
+# Pull Debian security fixes that landed after the base image was published (Trivy-gated in CI).
+RUN apt-get update && apt-get -y --no-install-recommends upgrade && rm -rf /var/lib/apt/lists/*
 RUN groupadd --system app && useradd --system --gid app --home /app app
 WORKDIR /app
 COPY --from=builder --chown=app:app /app/.venv /app/.venv
@@ -18,6 +20,6 @@ RUN chmod 0555 /usr/local/bin/entrypoint-reader && mkdir /app/data && chown app:
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 USER app
 EXPOSE 8001
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD ["python", "-c", "import os,urllib.request; r=urllib.request.Request('http://127.0.0.1:8001/health',headers={'Authorization':'Bearer '+os.environ.get('READER_INTERNAL_TOKEN','')}); urllib.request.urlopen(r,timeout=3)"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 CMD ["python", "-c", "import os,urllib.request; r=urllib.request.Request('http://127.0.0.1:8001/ready',headers={'Authorization':'Bearer '+os.environ.get('READER_INTERNAL_TOKEN','')}); urllib.request.urlopen(r,timeout=3)"]
 ENTRYPOINT ["entrypoint-reader"]
 
