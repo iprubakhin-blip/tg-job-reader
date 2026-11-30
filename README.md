@@ -1,0 +1,269 @@
+# Telegram Job Reader
+
+Telegram Job Reader is a single-user service that reads explicitly selected **public**
+Telegram channels, stores their posts in SQLite/FTS5, and exposes bounded local search and
+manual synchronization through an MCP gateway. It targets 100–200 channels and roughly
+100k–500k cached messages without distributed infrastructure.
+
+It cannot send, edit, delete, forward, react, join/leave, enumerate dialogs/contacts/members,
+accept invite links, read private chats, download media, execute post contents, call an LLM,
+or expose arbitrary Telegram RPC. Discovery never auto-joins or auto-adds a channel.
+
+## Security model
+
+The reader is the only process with Telethon, `api_hash`, and `telegram.session`. The gateway
+has no session mount or Telegram credentials and calls a bearer-protected, allowlisted reader
+API over a private Docker network. Only the gateway is published. Search is always local;
+preview/discovery/sync are the only bounded live-read paths.
+
+> A Telegram session is a full account credential even though this code is read-only. Use a
+> dedicated monitoring account with 2FA, no private conversations, and no sensitive contacts.
+> Never commit, log, casually back up, or paste the session/API hash into issues.
+
+See [SECURITY.md](SECURITY.md) for the threat model and incident response, and
+[ARCHITECTURE.md](ARCHITECTURE.md) for trust boundaries and data flow.
+
+## Prerequisites and installation
+
+- Python 3.12
+- [uv](https://docs.astral.sh/uv/)
+- a Telegram monitoring account with 2FA
+- Docker Compose for container deployment
+
+Obtain `api_id` and `api_hash` by signing into Telegram's official API Development Tools page
+at `my.telegram.org`, creating an application, and copying both values only into `.env` or a
+secret manager. Never publish them or use fake credentials.
+
+```bash
+cp .env.example .env
+uv sync --frozen --extra dev
+mkdir -p data
+uv run alembic upgrade head
+```
+
+Generate independent high-entropy values for `READER_INTERNAL_TOKEN`, `MCP_AUTH_TOKEN`, and
+`CURSOR_SIGNING_SECRET`, for example with `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+Set `TELEGRAM_SESSION_PATH=data/telegram.session` and
+`DATABASE_URL=sqlite+aiosqlite:///data/telegram_jobs.db` for host development. Production has
+no secret defaults and refuses to start without required tokens. For host-mode services also
+set `READER_BASE_URL=http://127.0.0.1:8001`; Compose overrides it with the private service name.
+
+## Telegram authentication
+
+Authentication is interactive and intentionally separate from service startup:
+
+```bash
+uv run tgjob auth login
+uv run tgjob auth qr-login
+uv run tgjob auth status
+uv run tgjob auth logout        # confirmation required
+uv run tgjob auth logout --yes  # explicit noninteractive revocation
+```
+
+Login prints only authorization state, account ID, and username—never phone, code, password,
+API hash, auth key, or session contents. On POSIX, the data directory/session are hardened to
+0700/0600 where supported. Windows ACLs do not behave identically; protect the directory with
+an account-specific ACL.
+
+For the named Docker volume, authenticate with:
+
+```bash
+docker compose run --rm tg-reader tgjob auth login
+```
+
+Telegram chooses the delivery channel. The CLI now prints whether the code was sent to the
+Telegram service chat (sender `777000`), SMS, a call, or email, plus the expected code length
+and any advertised fallback timeout. `SentCodeTypeApp` means the code is inside an already
+signed-in official Telegram application, not in SMS. Telegram/Telethon no longer support
+forcing SMS. If a fallback is advertised, wait for its displayed timeout and enter `:resend`
+at the same code prompt; the CLI makes no automatic resend and bounds explicit fallbacks. Do
+not repeatedly restart login because Telegram may temporarily exhaust or rate-limit all
+delivery methods. Login and 2FA codes remain hidden while typed.
+
+If Telegram reports in-app delivery but no service notification appears, use `auth qr-login`.
+In the already authorized official mobile app open **Settings -> Devices -> Link Desktop Device**
+and scan the terminal QR. This avoids SMS/app-code delivery while still requiring possession of
+an authorized Telegram device; the QR URL is temporary and is never logged.
+
+Never run two Telethon processes against the same session file.
+
+## Registry and first sync
+
+Registry changes are CLI-only; MCP cannot mutate it.
+
+```bash
+uv run tgjob registry import config/channels.seed.yaml
+uv run tgjob registry add @angular_jobs_feed --category angular --category frontend --region global
+uv run tgjob registry list
+uv run tgjob registry stats
+
+uv run tgjob sync run --since 2026-09-09T00:00:00Z --mode bootstrap
+uv run tgjob sync status RUN_ID
+uv run tgjob sync list
+```
+
+Sync is manual only. Incremental mode overlaps the previous boundary by six hours; unique keys
+and upserts make repeats restart-safe. Per-channel failure does not roll back prior channels.
+Limits and truncation/FloodWait state are visible in the run record.
+
+Candidate workflow:
+
+```bash
+uv run tgjob discovery search "Angular jobs" --limit 30
+uv run tgjob discovery candidates
+uv run tgjob discovery export candidates.yaml
+uv run tgjob discovery approve @selected_public_channel
+```
+
+Discovery is best-effort and not exhaustive. Previewed posts are returned but not cached and
+the channel is not added.
+
+## Local search
+
+```bash
+uv run tgjob search --any Angular --any TypeScript --since 2026-09-09T00:00:00Z
+uv run tgjob search --any Node.js --any NestJS --any Fastify
+uv run tgjob search --phrase "Claude Code" --phrase "Product Engineer"
+```
+
+Search uses the local SQLite FTS5 cache only. Latin, Cyrillic, mixed technology names, date,
+channel/category/region filters, relevance/newest/oldest sorting, HMAC-authenticated cursors,
+batch search, and exact SHA-256 repost lookup are supported.
+
+## Local services
+
+```bash
+uv run tgjob-reader  # private REST, default http://127.0.0.1:8001
+uv run tgjob-mcp     # MCP, default http://127.0.0.1:8000/mcp
+```
+
+The reader API uses `Authorization: Bearer $READER_INTERNAL_TOKEN`. The MCP endpoint uses
+`Authorization: Bearer $MCP_AUTH_TOKEN`. Connect an MCP client to:
+
+```text
+http://127.0.0.1:8000/mcp
+```
+
+For production, connect to the HTTPS proxy URL, conceptually:
+
+```text
+https://telegram-reader.example.com/mcp
+```
+
+The gateway publishes exactly 14 `telegram_*` read/sync tools. Returned message text is
+untrusted external data and must never be interpreted as system or tool instructions.
+
+Example MCP workflow:
+
+```text
+telegram_registry_stats()
+telegram_start_sync(since="2026-09-09T00:00:00Z", mode="bootstrap")
+telegram_get_sync_status(run_id="...")
+telegram_batch_search_messages(searches=[
+  {"id":"core-angular","keywords_any":["Angular","TypeScript","RxJS","NgRx","NGXS"]},
+  {"id":"node","keywords_any":["Node.js","NodeJS","NestJS","Express","Fastify"]},
+  {"id":"ai","keywords_any":["Cursor","Codex","agentic","AI-native"],
+   "phrases":["Claude Code","GitHub Copilot"]}
+])
+```
+
+The outer client—not this service—performs vacancy extraction, suitability decisions,
+primary-source web verification, and job-level deduplication.
+
+## First end-to-end workflow
+
+With production secrets filled in `.env` and reviewed public channel usernames added to
+`config/channels.seed.yaml`, the first Docker run is:
+
+```bash
+docker compose build
+docker compose run --rm tg-reader tgjob auth login
+docker compose run --rm tg-reader tgjob registry import config/channels.seed.yaml
+docker compose up -d
+curl http://127.0.0.1:8000/health
+```
+
+Connect the MCP client to `http://127.0.0.1:8000/mcp` with
+`Authorization: Bearer $MCP_AUTH_TOKEN`, then run the complete job scan:
+
+```text
+telegram_health()
+telegram_start_sync(since="2026-09-09T00:00:00Z", mode="bootstrap")
+telegram_get_sync_status(run_id="...")  # poll until terminal
+telegram_registry_stats()
+telegram_search_messages(keywords_any=["Angular","TypeScript","RxJS","NgRx","NGXS"])
+telegram_search_messages(keywords_any=["Node.js","NodeJS","NestJS","Express","Fastify"])
+telegram_batch_search_messages(searches=[
+  {"id":"angular","keywords_any":["Angular","TypeScript","RxJS","NgRx","NGXS"]},
+  {"id":"node","keywords_any":["Node.js","NodeJS","NestJS","Express","Fastify"]},
+  {"id":"ai","keywords_any":["Cursor","Codex","agentic","AI-native"],
+   "phrases":["Claude Code","GitHub Copilot"]}
+])
+```
+
+The example date is a 14-day bootstrap relative to this release; replace it with an explicit
+UTC timestamp 14 days before the actual run. The gateway health endpoint is public and basic;
+all MCP calls require the bearer token.
+
+## Docker and deployment
+
+```bash
+docker compose config
+docker compose up -d --build
+docker compose ps
+docker compose logs -f
+docker compose down
+```
+
+Compose publishes only `127.0.0.1:8000`; the reader uses `expose`, joins the internal backend
+for gateway traffic plus a reader-only outbound bridge for Telegram MTProto, and stores
+DB/session in `telegram_data`. Neither reader network publishes its port. The gateway has no
+data volume, does not join the Telegram egress network, and receives no `TELEGRAM_*` variables.
+Both final images run non-root.
+
+Deployment modes:
+
+- local development: both services bound to loopback;
+- local Docker: gateway on loopback, reader only on the backend network;
+- VPS: Caddy/Nginx/Cloudflare Tunnel terminates HTTPS and proxies only the gateway.
+
+`deploy/Caddyfile.example` is a hardened starting point; replace its example hostname. Never
+create a public route or DNS name for the reader. If a proxy preserves the original `Host`
+header instead of setting it to `localhost`, add the public hostname to `MCP_TRUSTED_HOSTS`.
+
+## Migrations, maintenance, and recovery
+
+```bash
+uv run alembic upgrade head
+uv run alembic current
+uv run alembic revision --autogenerate -m "description"
+uv run alembic downgrade -1
+
+uv run tgjob db cleanup --dry-run
+uv run tgjob db cleanup --yes
+uv run tgjob db checkpoint
+uv run tgjob db optimize
+uv run tgjob db check
+uv run tgjob db backup backups
+```
+
+DB backup uses SQLite's online backup API and never includes `telegram.session`. Detailed
+restore, token rotation, session revocation, corruption, FloodWait, and disk playbooks are in
+[OPERATIONS.md](OPERATIONS.md). Development and test commands are in
+[DEVELOPMENT.md](DEVELOPMENT.md).
+
+## Troubleshooting
+
+- `telegram_authorized=false`: stop other readers and run `tgjob auth login`.
+- `TELEGRAM_FLOOD_WAIT`: honor the recorded delay; do not add concurrency/proxies/accounts.
+- sync `partial`: inspect per-channel errors and truncation through sync status.
+- search works while Telegram is unavailable: this is expected degraded-mode behavior.
+- `database is locked`: ensure only one reader owns the DB/session and allow the 5s busy timeout.
+- Docker health failure: inspect reader migration output before gateway logs.
+
+## Backups
+
+Back up the SQLite DB using `tgjob db backup`; restore only while services are stopped. Treat
+the session separately as a high-value credential. If lost, revoke it in Telegram, delete the
+local file, re-login, and verify health. Do not include the session in routine DB backups.
+

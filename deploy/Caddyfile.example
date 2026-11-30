@@ -1,0 +1,17 @@
+telegram-reader.example.com {
+    request_body {
+        max_size 2MB
+    }
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "no-referrer"
+    }
+    reverse_proxy 127.0.0.1:8000 {
+        header_up Host localhost
+        transport http {
+            read_timeout 2m
+        }
+    }
+}
+
