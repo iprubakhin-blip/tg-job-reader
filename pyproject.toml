@@ -22,7 +22,7 @@ dependencies = [
 [project.optional-dependencies]
 reader = ["qrcode>=8,<9", "telethon>=1.40,<2"]
 dev = [
-  "mypy>=1.14,<2",
+  "mypy>=1.14,<3",
   "pip-audit>=2.8,<3",
   "pytest>=9.0.3,<10",
   "pytest-asyncio>=1,<2",
