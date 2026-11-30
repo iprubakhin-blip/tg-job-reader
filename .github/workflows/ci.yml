@@ -62,7 +62,9 @@ jobs:
       - name: Gitleaks over the full git history
         shell: bash
         run: |
-          expected=$(git rev-list --all --count)
+          # Merge commits (e.g. the synthetic pull_request merge ref) carry no patch, so Gitleaks
+          # does not count them as scanned; every other commit must be.
+          expected=$(git rev-list --all --no-merges --count)
           docker run --rm -v "$PWD:/repo" \
             -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
             ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --no-banner --verbose --log-opts="--all" \

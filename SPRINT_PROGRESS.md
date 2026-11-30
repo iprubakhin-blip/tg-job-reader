@@ -82,7 +82,7 @@ with tests before fixing: (1) a future `until` pushed the watermark into the fut
 incremental runs; (2) incremental mode ignored `coverage_start_at` and skipped gaps after a disjoint
 window replaced coverage. Also fixed from that review: migration kept over-claimed watermarks;
 channel-id reuse kept an old cursor; adapter page shrinkage; CI vacuous-pass risks (Gitleaks
-commit count is now asserted equal to `git rev-list --all --count`, `exec` failures fail the step,
+commit count is now asserted equal to `git rev-list --all --no-merges --count`, `exec` failures fail the step,
 all Trivy images report before failing); e2e wrong-token check now requires HTTP 401. A mutation
 check (removing the `coverage_start_at` guard) makes the new test fail.
 
